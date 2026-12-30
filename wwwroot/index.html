@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Client Code Tester</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f4f5f7; --card:#fff; --text:#1c2330; --muted:#5b6475; --line:#d5d9e0; --accent:#1f5fbf; --ok:#17713a; --bad:#b3261e; --warn:#8a5300; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#14171c; --card:#1d2128; --text:#e6e9ef; --muted:#a0a8b8; --line:#363c47; --accent:#3d7bd9; --ok:#6fcf97; --bad:#ff8a80; --warn:#f2b45c; } }
+  * { box-sizing: border-box; } [hidden] { display: none !important; }
+  body { margin: 0; font: 15px/1.5 "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--text); }
+  main { max-width: 760px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 22px; margin: 0; } h2 { font-size: 16px; margin: 0 0 12px; } h3 { font-size: 13px; margin: 16px 0 6px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 18px; margin-top: 16px; }
+  label { display: block; min-width: 0; margin-bottom: 12px; font-weight: 600; font-size: 13px; }
+  input { display: block; width: 100%; margin-top: 4px; padding: 8px 10px; font: inherit; font-weight: 400; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 0 16px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; } .actions label { margin: 0; width: 120px; }
+  button { font: inherit; padding: 8px 16px; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: inherit; cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; } button:disabled { opacity: .55; cursor: default; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .muted { color: var(--muted); font-size: 13px; } .ok { color: var(--ok); } .bad { color: var(--bad); } .warn { color: var(--warn); }
+  #verdict { font-weight: 600; font-size: 17px; margin: 0; } #advice { margin: 6px 0 0; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0; } dt { color: var(--muted); } dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+  pre { margin: 0; padding: 12px; background: var(--bg); border-radius: 6px; max-height: 360px; overflow: auto; font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Client Code Tester</h1>
+  <div class="muted">Runs the client's PaxCloudClient class, unchanged, against terminalstest.cybersource.com</div>
+
+  <section>
+    <h2>Details</h2>
+    <form id="form">
+      <div class="grid">
+        <label>Merchant ID <input name="merchantId" autocomplete="off" required></label>
+        <label>Key ID <input name="keyId" autocomplete="off" required></label>
+        <label>Terminal serial number <input name="serial" autocomplete="off" required></label>
+        <label>P12 file <input name="p12" type="file" accept=".p12,.pfx" required></label>
+        <label>P12 password <input name="password" type="password" autocomplete="off"></label>
+      </div>
+      <div class="actions">
+        <button class="primary" value="check">Check credentials</button>
+        <label>Amount (USD) <input name="amount" value="1.00" inputmode="decimal"></label>
+        <button value="sale">Start real sale</button>
+      </div>
+      <p class="muted">Checking sends no payment. A real sale starts on the terminal straight away.</p>
+    </form>
+  </section>
+
+  <section id="result" hidden>
+    <p id="verdict" role="status"></p>
+    <p id="advice"></p>
+  </section>
+
+  <section id="details" hidden>
+    <h2>Values used</h2>
+    <dl id="values"></dl>
+    <h3>Request</h3><pre id="request" tabindex="0"></pre>
+    <h3>JWT decoded</h3><pre id="jwt" tabindex="0"></pre>
+    <h3>Response</h3><pre id="response" tabindex="0"></pre>
+    <p><button id="copy">Copy everything</button> <span class="muted">The token's signature is hidden, so this is safe to share.</span></p>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id), form = $("form");
+const REMEMBER = ["merchantId", "keyId", "serial"]; // never the P12 or password
+for (const n of REMEMBER) form.elements[n].value = localStorage.getItem("pax." + n) || "";
+
+function verdict(text, cls, advice = "") {
+  $("result").hidden = false; $("verdict").textContent = text; $("verdict").className = cls; $("advice").textContent = advice;
+}
+function explain(r) {
+  let reply = {}; try { reply = JSON.parse(r.body) || {}; } catch { /* not JSON */ }
+  const said = reply.errorDeveloperDescription || reply.errorMessage || reply.message || reply.error || "";
+  if (r.error) return ["No reply from Cybersource", "bad", r.error + (r.sale ? ` The sale may still have started: check the terminal before trying again. Reference: ${r.reference}` : "")];
+  if (r.status === 401) return ["Rejected (401)", "bad", !r.values.keyMatches ? "The key ID does not match the P12." : !r.values.merchantMatches ? "The Merchant ID differs from the one in the P12." : "Cybersource was reached, but refused the token. The values match the P12, so check that the clock is right and that the key is active in Business Center."];
+  if (r.status === 403) return ["Refused (403)", "bad", said || "A proxy or firewall may have sent this. See the response below."];
+  if (!r.sale && r.status === 400 && /not allowed in async/i.test(said)) return ["Credentials accepted", "ok", "Cybersource accepted the token. The 400 below is expected, because a lookup is not a sale. This does not check whether the terminal is online."];
+  if (r.status === 409) return ["Credentials accepted, but the terminal is busy", "warn", said];
+  if (/not connected/i.test(said)) return ["Credentials accepted, but the terminal is offline", "warn", said];
+  if (r.status < 300) return ["Sale sent to the terminal", "ok", `This is not an approval: check the terminal for the result. Interaction ID: ${r.interactionId || "none"}. Reference: ${r.reference}`];
+  return [`Cybersource returned ${r.status}`, "bad", said || "See the response below."];
+}
+function showDetails(r) {
+  const v = r.values, rows = [
+    ["Merchant ID", `[${v.merchantId}] ${v.merchantMatches ? "matches the P12" : `differs from the P12, which has [${v.p12Merchant}]`}`, v.merchantMatches],
+    ["Key ID", `[${v.keyId}] ${v.keyMatches ? "matches the P12" : `does NOT match the P12, which has [${v.p12Key}]`}`, v.keyMatches],
+    ["P12", `valid to ${v.expires}, file ${v.fileHash}`], ["Clock (UTC)", v.utcNow]];
+  $("values").replaceChildren(...rows.flatMap(([k, text, good]) => {
+    const dt = document.createElement("dt"), dd = document.createElement("dd");
+    dt.textContent = k; dd.textContent = text; if (good !== undefined) dd.className = good ? "ok" : "bad"; return [dt, dd];
+  }));
+  $("request").textContent = r.request || "Nothing was sent."; $("jwt").textContent = r.jwt || ""; $("response").textContent = r.response || "No reply.";
+  $("details").hidden = false;
+  $("copy").onclick = async () => {
+    const text = [$("verdict").textContent, $("advice").textContent, "", ...rows.map(x => `${x[0]}: ${x[1]}`), "", "--- REQUEST ---", r.request, "", "--- JWT ---", r.jwt, "", "--- RESPONSE ---", r.response || r.error].join("\n");
+    try { await navigator.clipboard.writeText(text); $("copy").textContent = "Copied"; } catch { $("copy").textContent = "Copy failed"; }
+    setTimeout(() => $("copy").textContent = "Copy everything", 1500);
+  };
+}
+
+form.onsubmit = async e => {
+  e.preventDefault();
+  const sale = e.submitter?.value === "sale", data = new FormData(form); // pressing Enter only ever runs the check
+  if (sale && !confirm(`Start a ${data.get("amount")} USD sale on terminal ${data.get("serial")}?`)) return;
+  data.set("action", sale ? "sale" : "check");
+  for (const n of REMEMBER) localStorage.setItem("pax." + n, form.elements[n].value);
+  const buttons = form.querySelectorAll("button"); buttons.forEach(b => b.disabled = true);
+  $("details").hidden = true; verdict(sale ? "Sending the sale…" : "Checking…", "");
+  try {
+    const reply = await fetch("/run", { method: "POST", body: data }), r = await reply.json();
+    if (!reply.ok) verdict(r.error, "bad"); else { verdict(...explain(r)); showDetails(r); }
+  } catch { verdict("No answer from the test app", "bad", "Make sure it is still running. " + (sale ? "The sale may have started, so check the terminal." : "")); }
+  finally { buttons.forEach(b => b.disabled = false); }
+};
+</script>
+</body>
+</html>
